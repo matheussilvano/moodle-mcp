@@ -3,7 +3,13 @@ import pytest
 
 from moodle_academic_mcp.domain import assignments, deadlines, forums, grades, groups, quizzes
 from moodle_academic_mcp.domain.account import Account
-from moodle_academic_mcp.errors import MoodleAPIError, UnsupportedError, ValidationError
+from moodle_academic_mcp.errors import (
+    FunctionUnavailableError,
+    MoodleAPIError,
+    PermissionDeniedError,
+    UnsupportedError,
+    ValidationError,
+)
 from tests.conftest import LoseResponseOnce, profile
 
 
@@ -219,12 +225,85 @@ async def test_list_courses_defaults_to_latest_term(make_account, fake_state):
             ]
         return await orig(fn, params, **kw)
 
-    a.client().call = fake_call  # type: ignore[method-assign]
+    async def timeline_unavailable(fn, params=None, **kw):
+        if fn == "core_course_get_enrolled_courses_by_timeline_classification":
+            raise FunctionUnavailableError("not exposed")
+        return await fake_call(fn, params, **kw)
+
+    a.client().call = timeline_unavailable  # type: ignore[method-assign]
     cur = await courses.list_courses(a)
     assert [c["id"] for c in cur["items"]] == [3, 4] and cur["filter"]["latest_term_seen"] == "20262"
     assert "only_current=false" in cur["hint"]
     assert len((await courses.list_courses(a, only_current=False))["items"]) == 4
     assert [c["id"] for c in (await courses.list_courses(a, semester="20252"))["items"]] == [2]
+
+
+async def test_list_courses_prefers_timeline_inprogress(make_account, fake_state):
+    from moodle_academic_mcp.domain import courses
+
+    a = make_account()
+    orig = a.client().call
+    seen: list[dict] = []
+
+    async def fake_call(fn, params=None, **kw):
+        if fn == "core_enrol_get_users_courses":
+            return [
+                {"id": 1, "shortname": "A (20262)", "startdate": 1, "enddate": 0},
+                {"id": 2, "shortname": "B (20262)", "startdate": 1, "enddate": 0},
+            ]
+        if fn == "core_course_get_enrolled_courses_by_timeline_classification":
+            seen.append(params or {})
+            return {"courses": [{"id": 2}], "nextoffset": 0}
+        return await orig(fn, params, **kw)
+
+    a.client().call = fake_call  # type: ignore[method-assign]
+    cur = await courses.list_courses(a)
+    assert [c["id"] for c in cur["items"]] == [2]
+    assert seen and seen[0]["classification"] == "inprogress"
+    assert set(cur["items"][0]) >= {"id", "shortname", "fullname", "link", "semester", "start", "end"}
+
+
+async def test_list_courses_timeline_error_falls_back(make_account, fake_state):
+    from moodle_academic_mcp.domain import courses
+
+    a = make_account()
+    orig = a.client().call
+
+    async def fake_call(fn, params=None, **kw):
+        if fn == "core_enrol_get_users_courses":
+            return [
+                {"id": 1, "shortname": "A (20262)", "startdate": 1, "enddate": 0},
+                {"id": 2, "shortname": "B (20262)", "startdate": 1, "enddate": 0},
+            ]
+        if fn == "core_course_get_enrolled_courses_by_timeline_classification":
+            raise PermissionDeniedError("capability missing")
+        return await orig(fn, params, **kw)
+
+    a.client().call = fake_call  # type: ignore[method-assign]
+    cur = await courses.list_courses(a)
+    assert [c["id"] for c in cur["items"]] == [1, 2]
+
+
+async def test_list_courses_timeline_keeps_old_term_hidden(make_account, fake_state):
+    from moodle_academic_mcp.domain import courses
+
+    a = make_account()
+    orig = a.client().call
+
+    async def fake_call(fn, params=None, **kw):
+        if fn == "core_enrol_get_users_courses":
+            return [
+                {"id": 1, "shortname": "A (20262)", "startdate": 1, "enddate": 0},
+                {"id": 2, "shortname": "OLD (20251)", "startdate": 1, "enddate": 0},
+            ]
+        if fn == "core_course_get_enrolled_courses_by_timeline_classification":
+            # Moodle treats enddate=0 as in progress, so the old term appears here too.
+            return {"courses": [{"id": 1}, {"id": 2}], "nextoffset": 0}
+        return await orig(fn, params, **kw)
+
+    a.client().call = fake_call  # type: ignore[method-assign]
+    cur = await courses.list_courses(a)
+    assert [c["id"] for c in cur["items"]] == [1]
 
 
 async def test_past_due_is_bounded(alice, monkeypatch):

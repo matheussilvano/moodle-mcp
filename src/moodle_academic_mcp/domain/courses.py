@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ..errors import MoodleAPIError
 from ..redact import strip_url_credentials
 from ..timeutil import iso
 from .account import Account, paginate
@@ -27,6 +28,19 @@ def semester_hint(shortname: str, startdate: int | None, acct: Account) -> dict[
             "source": "derived from course start date (heuristic)",
         }
     return None
+
+
+async def _inprogress_ids(acct: Account) -> set[int] | None:
+    """Ids of the courses Moodle's timeline marks as in progress; None if the call fails for any Moodle reason."""
+    try:
+        res = await acct.client().call(
+            "core_course_get_enrolled_courses_by_timeline_classification",
+            {"offset": 0, "limit": 0, "classification": "inprogress", "sort": "fullname"},
+        )
+    except MoodleAPIError:
+        # Not exposed, refused for this token, or otherwise failing: keep the date/term heuristic.
+        return None
+    return {int(c["id"]) for c in (res or {}).get("courses", [])}
 
 
 async def list_courses(
@@ -67,10 +81,15 @@ async def list_courses(
         out = [o for o in out if o["semester"] and o["semester"]["value"] == semester]
     elif only_current:
         # Sites often keep old terms enrolled with enddate=0: current = not ended AND in the latest term seen.
+        # Moodle's timeline "inprogress" also lists those old enddate=0 terms, so when it is available it only
+        # narrows this heuristic; it never brings back a course the term rule hides.
+        inprogress = await _inprogress_ids(acct)
         out = [
             o
             for o in out
-            if not o["_ended"] and (latest is None or not o["semester"] or o["semester"]["value"] == latest)
+            if not o["_ended"]
+            and (latest is None or not o["semester"] or o["semester"]["value"] == latest)
+            and (inprogress is None or o["id"] in inprogress)
         ]
     for o in out:
         o.pop("_ended")

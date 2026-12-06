@@ -232,6 +232,8 @@ def create_fake(state: State | None = None) -> tuple[FastAPI, State]:
             }
         if fn == "core_enrol_get_users_courses":
             return [COURSE]
+        if fn == "core_course_get_enrolled_courses_by_timeline_classification":
+            return {"courses": [COURSE], "nextoffset": 0}
         if fn == "core_course_get_contents":
             return [
                 {
