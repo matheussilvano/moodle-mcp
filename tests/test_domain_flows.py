@@ -310,3 +310,56 @@ async def test_save_on_a_closed_attempt_says_nothing_was_saved(alice, fake_state
     assert fake_state.attempts[aid]["answers"] == {}
     ops = await alice.store.list_operations(alice.user_key)
     assert any(o["kind"] == "quiz_save" and o["status"] == "failed" for o in ops)
+
+
+def _fixture(name: str) -> str:
+    from pathlib import Path
+
+    return (Path(__file__).parent / "fixtures" / name).read_text(encoding="utf-8")
+
+
+def test_rubric_tables_parse_en_and_ptbr():
+    expected_en = [
+        {"name": "Thesis", "points": 2},
+        {"name": "Sources", "points": 3.5},
+        {"name": "Style & grammar", "points": 1},
+    ]
+    assert assignments.parse_rubric(_fixture("rubric_en.html")) == expected_en
+    pt = assignments.parse_rubric(_fixture("rubric_pt.html"))
+    assert pt == [
+        {"name": "Tese", "points": 2},
+        {"name": "Fontes", "points": 3.5},
+        {"name": "Estilo e gramática", "points": 1},
+    ]
+
+
+def test_rubric_parses_tables_with_omitted_end_tags():
+    # </td>, </tr> are optional in HTML; the header row must survive and rows must not merge
+    html = "<table><tr><th>Criterion<th>Points<tr><td>Thesis<td>2<tr><td>Sources<td>3,5</table>"
+    assert assignments.parse_rubric(html) == [
+        {"name": "Thesis", "points": 2},
+        {"name": "Sources", "points": 3.5},
+    ]
+    # last row with no closing tags at end of input is kept
+    unclosed = "<table><tr><th>Criterion<th>Points<tr><td>Thesis<td>2"
+    assert assignments.parse_rubric(unclosed) == [{"name": "Thesis", "points": 2}]
+
+
+def test_rubric_empty_when_nothing_matches_never_guesses():
+    assert assignments.parse_rubric("") == []
+    assert assignments.parse_rubric("<p>No table here.</p>") == []
+    # a plain data table with no criterion/points header is not a rubric
+    plain = "<table><tr><th>Week</th><th>Topic</th></tr><tr><td>1</td><td>Intro</td></tr></table>"
+    assert assignments.parse_rubric(plain) == []
+    # points that are not a plain number are skipped rather than guessed
+    fuzzy = "<table><tr><th>Criterion</th><th>Points</th></tr><tr><td>A</td><td>up to 5</td></tr></table>"
+    assert assignments.parse_rubric(fuzzy) == []
+
+
+async def test_get_assignment_exposes_criteria_and_keeps_statement(alice):
+    view = await assignments.get_assignment(alice, 2)
+    assert view["criteria"][0] == {"name": "Tese", "points": 2}
+    assert len(view["criteria"]) == 3
+    assert view["statement_html"] == _fixture("rubric_pt.html")  # original HTML left untouched
+    plain = await assignments.get_assignment(alice, 1)
+    assert plain["criteria"] == []
