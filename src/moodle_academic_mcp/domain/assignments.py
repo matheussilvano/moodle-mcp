@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import re
 import time
+from html.parser import HTMLParser
 from typing import Any
 
 from ..errors import (
@@ -28,6 +29,101 @@ def _cfg(a: dict) -> dict[str, Any]:
     for c in a.get("configs", []):
         out[f"{c.get('subtype', '')}_{c.get('plugin')}.{c.get('name')}"] = c.get("value")
     return out
+
+
+_CRITERION_HEADER = re.compile(r"crit[eé]rio|criterion|criteria", re.IGNORECASE)
+_POINTS_HEADER = re.compile(r"\b(points?|pontos?|peso|pts)\b", re.IGNORECASE)
+_POINTS_VALUE = re.compile(r"\s*(\d+(?:[.,]\d+)?)\s*(?:pts?|pontos?|points?)?\s*", re.IGNORECASE)
+
+
+class _TableCollector(HTMLParser):
+    """Collects the rows/cells of top-level tables. Nested tables are ignored, never guessed at."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tables: list[list[list[str]]] = []
+        self._depth = 0
+        self._row: list[str] | None = None
+        self._cell: list[str] | None = None
+
+    def _close_cell(self) -> None:
+        # Omitted </td> / </th> is valid HTML: a new cell or row implicitly ends the open one.
+        if self._cell is not None and self._row is not None:
+            self._row.append(" ".join("".join(self._cell).split()))
+        self._cell = None
+
+    def _close_row(self) -> None:
+        # Omitted </tr> is valid HTML: a new row or the table end implicitly ends the open row.
+        self._close_cell()
+        if self._row is not None:
+            self.tables[-1].append(self._row)
+        self._row = None
+
+    def close(self) -> None:
+        super().close()
+        self._close_row()  # a table left open at end of input still keeps its last row
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "table":
+            self._depth += 1
+            if self._depth == 1:
+                self.tables.append([])
+        elif self._depth == 1:
+            if tag == "tr":
+                self._close_row()
+                self._row = []
+            elif tag in ("td", "th") and self._row is not None:
+                self._close_cell()
+                self._cell = []
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "table":
+            if self._depth == 1:
+                self._close_row()
+            self._depth -= 1
+        elif self._depth == 1:
+            if tag in ("td", "th"):
+                self._close_cell()
+            elif tag == "tr":
+                self._close_row()
+
+    def handle_data(self, data: str) -> None:
+        if self._cell is not None and self._depth == 1:
+            self._cell.append(data)
+
+
+def parse_rubric(html: str | None) -> list[dict[str, Any]]:
+    """Rubric tables (header with criterion/critério and points/pontos/peso) -> [{name, points}].
+
+    Returns [] unless a header is found and a row has a plain numeric points value. The source
+    HTML is never modified; this only reads it.
+    """
+    if not html or "<table" not in html.lower():
+        return []
+    collector = _TableCollector()
+    collector.feed(html)
+    collector.close()
+    for rows in collector.tables:
+        if not rows:
+            continue
+        header = rows[0]
+        name_idx = next((i for i, c in enumerate(header) if _CRITERION_HEADER.search(c)), None)
+        pts_idx = next((i for i, c in enumerate(header) if _POINTS_HEADER.search(c)), None)
+        if name_idx is None or pts_idx is None or name_idx == pts_idx:
+            continue
+        criteria: list[dict[str, Any]] = []
+        for row in rows[1:]:
+            if max(name_idx, pts_idx) >= len(row):
+                continue
+            name = row[name_idx].strip()
+            m = _POINTS_VALUE.fullmatch(row[pts_idx])
+            if not name or not m:
+                continue
+            value = float(m.group(1).replace(",", "."))
+            criteria.append({"name": name, "points": int(value) if value.is_integer() else value})
+        if criteria:
+            return criteria
+    return []
 
 
 def _view(acct: Account, a: dict, course: dict | None = None, detail: bool = False) -> dict[str, Any]:
@@ -69,6 +165,7 @@ def _view(acct: Account, a: dict, course: dict | None = None, detail: bool = Fal
     )
     if detail:
         v["statement_html"] = a.get("intro")
+        v["criteria"] = parse_rubric(a.get("intro"))
         v["attachments"] = [
             {
                 "filename": f.get("filename"),

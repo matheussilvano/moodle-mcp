@@ -7,6 +7,7 @@ import asyncio
 import re
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -137,7 +138,7 @@ def create_fake(state: State | None = None) -> tuple[FastAPI, State]:
             "requiresubmissionstatement": 0,
             "teamsubmission": 1,
             "maxattempts": 1,
-            "intro": "",
+            "intro": (Path(__file__).parent / "fixtures" / "rubric_pt.html").read_text(encoding="utf-8"),
             "introattachments": [],
             "configs": [{"plugin": "file", "subtype": "assignsubmission", "name": "enabled", "value": "1"}],
         },
