@@ -7,7 +7,11 @@ U = "core_webservice_get_site_info"  # resolves your own user id (cached)
 TOOL_FUNCTIONS: dict[str, list[str]] = {
     "moodle_status": [U],
     "capabilities_matrix": [U],
-    "list_courses": [U, "core_enrol_get_users_courses"],
+    "list_courses": [
+        U,
+        "core_enrol_get_users_courses",
+        "core_course_get_enrolled_courses_by_timeline_classification",
+    ],
     "course_contents": ["core_course_get_contents"],
     "list_assignments": ["mod_assign_get_assignments"],
     "get_assignment": ["mod_assign_get_assignments"],
