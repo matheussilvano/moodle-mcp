@@ -26,6 +26,28 @@ def test_spec_example_72h_75pct_10h_absent():
     assert r["hours_still_needed_to_reach_minimum"] == 24
 
 
+@pytest.mark.parametrize(("hours", "meets"), [(F(75), True), (F(7499, 100), False)])
+def test_attendance_at_and_just_below_minimum(hours, meets):
+    sessions = sess("p", 1, hours, "present") + sess("a", 1, 100 - hours, "absent")
+    result = analyze(sessions, Policy(F(3, 4), total_hours=F(100)))
+    assert result["frequency_so_far"] == float(hours / 100)
+    assert result["scenario"]["meets_minimum"] is meets
+    assert result["minimum_already_impossible"] is not meets
+
+
+@pytest.mark.parametrize(
+    ("sessions", "excluded"),
+    [([], 0), (sess("p", 1, 0, "present"), 0), (sess("c", 2, 3, "cancelled"), 6)],
+)
+def test_no_counted_hours_leaves_frequency_undefined(sessions, excluded):
+    result = analyze(sessions, Policy(F(3, 4)))
+    assert result["registered"]["excluded_hours"] == excluded
+    assert result["rule"]["total_hours"] == 0
+    assert result["frequency_so_far"] is None
+    assert result["scenario"]["projected_final_frequency"] is None
+    assert result["scenario"]["meets_minimum"] is None
+
+
 def test_30h_present_needs_24_more():
     ss = sess("p", 15, 2, "present") + sess("f", 21, 2, "future")
     r = analyze(ss, Policy(parse_min_frequency("0.75"), total_hours=F(72)))
@@ -92,6 +114,24 @@ def test_missing_grade_is_not_zero():
     r = g.compute(SCHEME)
     assert r["status"] == "conditional" and r["missing_items"] == ["P2"]
     assert r["best_case"] == "8.5" and r["worst_case"] == "3.5" and r["passing_still_possible"] is True
+
+
+def test_all_grades_missing_leaves_the_full_range():
+    items = [{**item, "score": None} for item in SCHEME["items"]]
+    result = g.compute({**SCHEME, "items": items})
+    assert result["status"] == "conditional"
+    assert result["missing_items"] == ["P1", "P2"]
+    assert g.D(result["worst_case"]) == 0
+    assert g.D(result["best_case"]) == 10
+    assert "value" not in result
+
+
+@pytest.mark.parametrize(("score", "half_up", "half_even"), [("7,5", "7.5", "7.0"), ("8,5", "8.0", "8.0")])
+def test_comma_decimal_and_half_step_ties(score, half_up, half_even):
+    # Averaging P1 (7) with P2 gives 7.25 or 7.75, exactly between two half points.
+    for mode, expected in [("half_up", half_up), ("half_even", half_even)]:
+        scheme = {**SCHEME, "rounding": {"step": "0.5", "mode": mode}}
+        assert g.compute(scheme, {"P2": score})["value"] == expected
 
 
 def test_zero_differs_from_missing():
